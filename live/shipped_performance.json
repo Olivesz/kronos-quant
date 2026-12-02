@@ -2,9 +2,9 @@
  "system": "the shipped book (1/N backbone, levered overlay, pairs sleeve) \u2014 the README headline's system",
  "status": "display only (DESIGN23): no pass/fail before 3 years",
  "first": "2026-10-15",
- "as_of": "2026-11-30",
- "n_days": 30,
- "cum_return": -0.021332351200913036,
+ "as_of": "2026-12-02",
+ "n_days": 31,
+ "cum_return": -0.01736942529468377,
  "daily": {
   "dates": [
    "2026-10-15",
@@ -36,7 +36,8 @@
    "2026-11-24",
    "2026-11-25",
    "2026-11-27",
-   "2026-11-30"
+   "2026-11-30",
+   "2026-12-02"
   ],
   "returns": [
    0.0104772279,
@@ -68,7 +69,8 @@
    0.0015939103,
    0.0004807713,
    0.0063792831,
-   0.000875031
+   0.000875031,
+   0.0040493071
   ]
  }
 }
