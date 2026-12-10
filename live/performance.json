@@ -1,26 +1,26 @@
 {
  "first_live": "2026-08-18",
- "as_of": "2026-12-08",
+ "as_of": "2026-12-09",
  "system": "KRONOS-TRADE (DESIGN12): unlevered, forecast-vol targeted; the ledger's recorded weights, not a re-simulation",
  "conventions": "net of the backtest cost model; weights at close t earn (t, t+1]; drift between target changes; cash at 0%; benchmarks gross (SPY; daily 1/N over the panel)",
  "status": "display only (DESIGN23 L4): no pass/fail before 3 years",
  "summary": {
   "kronos": {
-   "n_days": 71,
-   "cum_return": -0.020484055049454275,
-   "ann_vol": 0.10858014906314964,
+   "n_days": 72,
+   "cum_return": -0.020583058776312835,
+   "ann_vol": 0.10781324317306515,
    "max_dd": -0.06096998184437363
   },
   "spy": {
-   "n_days": 71,
-   "cum_return": -0.07130832105824991,
-   "ann_vol": 0.19135112367047424,
+   "n_days": 72,
+   "cum_return": -0.07080828880081724,
+   "ann_vol": 0.190019749393533,
    "max_dd": -0.12289217946504682
   },
   "equal_weight": {
-   "n_days": 71,
-   "cum_return": -0.050995950779204935,
-   "ann_vol": 0.13601140202207265,
+   "n_days": 72,
+   "cum_return": -0.051501376428933265,
+   "ann_vol": 0.13505054535420002,
    "max_dd": -0.09833681010286499
   }
  },
@@ -96,7 +96,8 @@
    "2026-12-03",
    "2026-12-04",
    "2026-12-07",
-   "2026-12-08"
+   "2026-12-08",
+   "2026-12-09"
   ],
   "kronos": [
    0.00435077,
@@ -169,7 +170,8 @@
    -0.00048273,
    -0.00406717,
    -0.00388658,
-   0.00197765
+   0.00197765,
+   -0.00010107
   ],
   "spy": [
    -0.00675576,
@@ -242,7 +244,8 @@
    -0.0016478,
    -0.01501661,
    -0.00953192,
-   0.00446511
+   0.00446511,
+   0.00053843
   ],
   "equal_weight": [
    9.848e-05,
@@ -315,7 +318,8 @@
    -0.00236349,
    -0.00877088,
    -0.00769431,
-   0.00302032
+   0.00302032,
+   -0.00053259
   ]
  }
 }
