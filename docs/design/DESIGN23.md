@@ -113,3 +113,85 @@ L2 null bands recalibrated for its vol before its first row.*
 
 *Label note (2026-10-13): the shipped-stream gate is numbered X43, not X45 —
 the next free label when it landed. DESIGN28's two gates move to X44/X45.*
+
+*Amendment (2026-12-30, registered before implementation): sessions are
+never silently lost, never recorded mid-session, never credited late.*
+
+**What the record shows, through 2026-12-29.**
+- **Missed sessions: 10 of 94 (10.6%).** That is above the 10% line of the
+  scheduler kill criterion. The criterion is judged on the first month, where
+  0 of 22 sessions were missed, so it did not fire. The worst 22-session
+  stretch missed 5 (23%).
+- **Every one of the 10 runs reported success.**
+- **23 of 84 decisions were recorded after the session they were credited
+  with had closed.** 22 used no later data; one (dated 2026-12-14) saw a
+  later midday bar.
+- **Two bars were archived mid-session** (2026-12-02 and 2026-12-15).
+- **A missing price counted as a 0% return.** With pandas 3 that also zeroes
+  the following day, so SPY lost 2026-11-10 and 2026-11-11.
+
+**The cause is in the emit code, as audited on 2026-12-30.**
+- **Skipped.** The emit kept only Yahoo's newest bar. A session that Yahoo
+  had not yet published when the single nightly run fired was never fetched
+  again; neither was one passed over by a run that was a session behind.
+- **Recorded mid-session.** A run that started during market hours archived
+  Yahoo's intraday bar as that day's close.
+- **Credited late.** A decision recorded after the next session had opened
+  was still credited with that whole session.
+- **Hidden failures.** The congruence check's failures were hidden by
+  `|| true`: L1 printed DIGEST_MISMATCH in two green runs. One GAP row was
+  dated by the runner's UTC date instead of the New York date.
+
+From the next emit on:
+1. **Every completed session is archived.** The emit compares Yahoo's 10-day
+   window with the archive. A bar counts as complete only once its session
+   closed at least 15 minutes earlier (16:15 New York time). An in-progress
+   bar is never archived.
+2. **A skipped session is filled in later and marked as such.** When more
+   than one completed session is new, each older one becomes a `CATCHUP`
+   row in both streams, with no decision. Its bar is appended with
+   `recorded` = the date of the decision that first uses it, so every earlier
+   row still reproduces from the input it actually saw (L1). A
+   corporate-action check runs before catch-up bars are appended and anchors
+   at the first new session.
+3. **A late decision is not credited.** A decision recorded after the next
+   weekday's 09:30 New York open is written with status `LATE`. It is kept
+   for L1, but it trades nothing and earns nothing.
+4. **Holdings carry in both streams.** Through `CATCHUP` and `LATE`
+   sessions, each book keeps its last `LIVE` decision's holdings. They drift
+   with prices and pay no new trading cost; the shipped book's financing is
+   still charged each day. A `GAP` row ends the shipped stream's carry, as
+   registered for that stream.
+5. **Every new row carries `recorded_utc`**, its wall-clock time. Rows
+   written before this amendment have no such field and are not changed.
+6. **Three tries a night.** The emit is scheduled at 22:30, 01:30 and 05:00
+   UTC. A repeat run that finds nothing new writes nothing. Even after the
+   5.8-hour median scheduler delay seen in December, the last try lands
+   before the 09:30 New York open.
+7. **Fail loudly.** The Action run is red when any of these happens:
+   - a run writes a `CATCHUP` or `LATE` row;
+   - a run finds only an in-progress bar;
+   - the night's last try ends with the previous weekday missing, unless
+     that day is an NYSE holiday (computed from the exchange's holiday
+     rules);
+   - the congruence check fails. That covers an L1 mismatch in either
+     stream and an L2/L3 breach.
+   GAP already turned the run red. A GAP row is dated by the New York
+   calendar. L3's miss count includes `CATCHUP` and `LATE` rows alongside
+   GAP.
+8. **Scoring carries a missing price into the next available close** instead
+   of counting 0%. Only `live/performance.json` and
+   `live/shipped_performance.json`, which are derived and rebuilt nightly,
+   change. The ledger rows are untouched.
+
+Nothing already in `ledger.jsonl` or `shipped_ledger.jsonl` is rewritten. The
+sessions missed before this amendment stay missed; any repair of them is a
+separate, logged event added beside the originals.
+
+Two more items stay out of this amendment, each its own registered change if
+pursued:
+- dividends below the 0.5% re-anchor threshold, which are not booked;
+- the re-anchor factors distorted by the two mid-session bars.
+
+This amendment changes how sessions are recorded and scored, not how either
+book trades, so it charges zero trials. Gate X35 gains the checks.
