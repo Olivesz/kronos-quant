@@ -183,10 +183,11 @@ own next-day decisions from 2026-10-14, and replaying them reproduces the backte
 exactly (gate X43). The first stream's decisions
 before 2026-10-13 were made on a panel with a 74-day hole, since repaired as a
 logged event ([FINDINGS](docs/FINDINGS.md#kronos-live--the-forward-ledger-now-with-realized-returns)). A third
-stream is built and waiting on the owner's broker paper-account keys: it trades the
-shipped overlay on SPY each day (`run_paper.py`, `.github/workflows/paper.yml`), so
-every order and fill carries the broker's own timestamp; gate X48 pins its decision
-to the shipped overlay and its client to the paper host.
+stream is built but dormant until the owner adds broker paper-account keys, and is
+not scheduled until then: once active it trades the shipped overlay on SPY each day
+(`run_paper.py`, `.github/workflows/paper.yml`), so every order and fill carries the
+broker's own timestamp; without keys a run fails rather than reporting success.
+Gate X48 pins its decision to the shipped overlay and its client to the paper host.
 
 ## The research program
 

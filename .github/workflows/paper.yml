@@ -1,13 +1,21 @@
 name: paper-account
 
 # DESIGN29 Stage 4: trade the shipped overlay on SPY in the owner's broker
-# paper account. Dormant until the owner adds the repository secrets
-# ALPACA_PAPER_KEY_ID and ALPACA_PAPER_SECRET_KEY; run_paper.py exits without
-# contacting anyone when they are absent.
+# paper account.
+#
+# DORMANT, and therefore not scheduled: without the repository secrets
+# ALPACA_PAPER_KEY_ID and ALPACA_PAPER_SECRET_KEY the job can do nothing, and
+# a nightly run that does nothing must not show as a success. run_paper.py
+# exits 2 (a failed run) whenever the keys are absent, so a manual dispatch
+# without them is red, never green.
+#
+# To activate: add both secrets, then restore the schedule under `on:`
+#   schedule:
+#     - cron: "30 0 * * 2-6"   # 00:30 UTC Tue-Sat, after the US close
+# GitHub starts scheduled jobs late (observed 06:26-07:35 UTC for this cron);
+# market-on-open orders are accepted until 09:28 ET, so that still trades.
 
 on:
-  schedule:
-    - cron: "30 0 * * 2-6"    # 00:30 UTC Tue-Sat: after the US close, inside the OPG window
   workflow_dispatch:
 
 permissions:

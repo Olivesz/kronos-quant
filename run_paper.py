@@ -7,7 +7,8 @@ Usage:
 
 Keys come only from the environment: ALPACA_PAPER_KEY_ID and
 ALPACA_PAPER_SECRET_KEY (the owner's paper account). Without them the
-script exits without contacting anyone.
+script contacts no one, prints DORMANT and exits 2: a run that could not
+trade must not report success.
 """
 import json
 import os
@@ -22,8 +23,9 @@ LEDGER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "live", "paper
 def main():
     key, secret = os.environ.get("ALPACA_PAPER_KEY_ID"), os.environ.get("ALPACA_PAPER_SECRET_KEY")
     if not key or not secret:
-        print("ALPACA_PAPER_KEY_ID / ALPACA_PAPER_SECRET_KEY not set: nothing to do")
-        return 0
+        print("DORMANT: ALPACA_PAPER_KEY_ID / ALPACA_PAPER_SECRET_KEY not set; "
+              "no decision made, no order sent", file=sys.stderr)
+        return 2
     submit = "--submit" in sys.argv
     feed = os.environ.get("ALPACA_DATA_FEED", "iex")
     row = run(AlpacaPaper(key, secret), CFG, LEDGER, submit=submit, feed=feed)

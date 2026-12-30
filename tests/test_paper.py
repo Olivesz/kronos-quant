@@ -12,6 +12,8 @@ d. Against a fake broker (no network): a dry run posts nothing and writes
    second run for the same close is skipped; the next day's run records the
    earlier order's fill with the broker's own filled_at; the secret never
    appears in the ledger. Paged bar responses are concatenated in order.
+e. Without keys the CLI contacts no one, writes nothing and exits non-zero
+   with a DORMANT line: a run that could not trade never reports success.
 Synthetic, no network.
 """
 import io
@@ -134,4 +136,24 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [x["as_of"] for x in rows] == sorted({x["as_of"] for x in rows}) and len(rows) == 3
 print(f"X48d fake broker: dry run inert; one OPG order per close; fills from the broker's "
       f"filled_at, recorded once; {len(rows)} rows, no credential in the ledger")
+
+# ---- e. dormant means a failed run, never a green one ----------------------
+import contextlib  # noqa: E402
+
+import run_paper  # noqa: E402
+
+saved = {k: os.environ.pop(k, None) for k in ("ALPACA_PAPER_KEY_ID", "ALPACA_PAPER_SECRET_KEY")}
+before = os.path.exists(run_paper.LEDGER)
+err = io.StringIO()
+try:
+    with contextlib.redirect_stderr(err):
+        code = run_paper.main()
+finally:
+    for k, v in saved.items():
+        if v is not None:
+            os.environ[k] = v
+assert code != 0, "a run without keys reported success"
+assert err.getvalue().startswith("DORMANT"), f"no DORMANT line: {err.getvalue()!r}"
+assert os.path.exists(run_paper.LEDGER) == before, "a dormant run touched the ledger"
+print(f"X48e no keys: exit {code}, '{err.getvalue().split(';')[0]}', nothing written")
 print("GATE X48 PASSED")
