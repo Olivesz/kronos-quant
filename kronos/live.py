@@ -16,7 +16,8 @@ import hashlib
 import json
 import os
 import subprocess
-from datetime import date
+from datetime import UTC, date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -29,6 +30,7 @@ LEDGER_PATH = os.path.join(LIVE_DIR, "ledger.jsonl")
 
 FIELDS = ("open", "high", "low", "close")
 ADJ_TOL = 0.005          # >0.5% divergence on the overlap = corporate action
+NY = ZoneInfo("America/New_York")
 
 
 # ---------------------------------------------------------------------------
@@ -137,17 +139,20 @@ def backfill(missing: dict, record_date: str, applies_before: str,
     return row
 
 
-def append_bar(day: str, bar: pd.DataFrame, live_dir: str = LIVE_DIR) -> None:
-    """bar: DataFrame indexed by ticker with columns open/high/low/close."""
+def append_bar(day: str, bar: pd.DataFrame, live_dir: str = LIVE_DIR,
+               recorded: str | None = None) -> None:
+    """bar: DataFrame indexed by ticker with columns open/high/low/close.
+    recorded: the date of the first decision that may use this bar (default:
+    its own date). A bar archived late carries a later date here, so
+    reconstruct_panel(recorded_by=...) keeps it out of every earlier row."""
     os.makedirs(live_dir, exist_ok=True)
     rec = bar.reset_index().rename(columns={"index": "ticker"})
     rec.insert(0, "date", day)
+    rec["recorded"] = recorded or day
     path = os.path.join(live_dir, "bars.csv")
     if os.path.exists(path):
         with open(path) as fh:
             header = fh.readline().strip().split(",")
-        if "recorded" in header:
-            rec["recorded"] = day
         rec = rec[header]
     rec.to_csv(path, mode="a", header=not os.path.exists(path), index=False)
 
@@ -176,6 +181,91 @@ def code_version() -> str:
 
 
 # ---------------------------------------------------------------------------
+# the session clock (DESIGN23 amendment, 2026-12-30)
+# ---------------------------------------------------------------------------
+
+def session_complete(day: str, now_utc: datetime) -> bool:
+    """A daily bar is final once its session closed at least 15 minutes ago:
+    16:15 New York time. Half-day sessions close earlier, so the rule only
+    errs toward waiting."""
+    return now_utc >= datetime.combine(date.fromisoformat(day), time(16, 15), NY)
+
+
+def next_open_utc(day: str) -> datetime:
+    """09:30 New York time on the first weekday after `day`. A holiday only
+    makes the true next open later, so judging lateness from here errs toward
+    LATE, never toward crediting a session the decision missed."""
+    d = date.fromisoformat(day) + timedelta(days=1)
+    while d.weekday() >= 5:
+        d += timedelta(days=1)
+    return datetime.combine(d, time(9, 30), NY)
+
+
+def _observed(d: date) -> date | None:
+    """NYSE observance: Sunday -> Monday; Saturday -> Friday, except that a
+    Saturday New Year's Day is not observed (that Friday is in the old year)."""
+    if d.weekday() == 6:
+        return d + timedelta(days=1)
+    if d.weekday() == 5:
+        return None if (d.month, d.day) == (1, 1) else d - timedelta(days=1)
+    return d
+
+
+def _nth_weekday(year: int, month: int, weekday: int, n: int) -> date:
+    """n-th (1-based; -1 = last) weekday (Mon=0) of a month."""
+    if n > 0:
+        d = date(year, month, 1)
+        d += timedelta(days=(weekday - d.weekday()) % 7)
+        return d + timedelta(weeks=n - 1)
+    d = date(year, month + 1, 1) - timedelta(days=1) if month < 12 else date(year, 12, 31)
+    return d - timedelta(days=(d.weekday() - weekday) % 7)
+
+
+def nyse_holidays(year: int) -> set:
+    """Full-day NYSE closures from the exchange's standing rules. Unscheduled
+    closures (a national day of mourning) cannot be known in advance."""
+    a, b, c = year % 19, year // 100, year % 100                 # Easter (Gregorian)
+    dd, e = b // 4, b % 4
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - dd - g + 15) % 30
+    i, k = c // 4, c % 4
+    m = (32 + 2 * e + 2 * i - h - k) % 7
+    q = (a + 11 * h + 22 * m) // 451
+    easter = date(year, (h + m - 7 * q + 114) // 31, (h + m - 7 * q + 114) % 31 + 1)
+    days = [_observed(date(year, 1, 1)), _nth_weekday(year, 1, 0, 3),
+            _nth_weekday(year, 2, 0, 3), easter - timedelta(days=2),
+            _nth_weekday(year, 5, 0, -1), _observed(date(year, 7, 4)),
+            _nth_weekday(year, 9, 0, 1), _nth_weekday(year, 11, 3, 4),
+            _observed(date(year, 12, 25))]
+    if year >= 2022:
+        days.append(_observed(date(year, 6, 19)))
+    return {d for d in days if d is not None}
+
+
+def previous_weekday(today: date) -> date:
+    d = today - timedelta(days=1)
+    while d.weekday() >= 5:
+        d -= timedelta(days=1)
+    return d
+
+
+def _stamp(now_utc: datetime) -> str:
+    return now_utc.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def last_archived_day(live_dir: str = LIVE_DIR) -> str:
+    """The newest session in genesis + bars."""
+    gclose = pd.read_csv(os.path.join(live_dir, "genesis", "close.csv.gz"),
+                         index_col=0, parse_dates=True, usecols=[0])
+    last = gclose.index.max()
+    bars_path = os.path.join(live_dir, "bars.csv")
+    if os.path.exists(bars_path):
+        last = max(last, pd.to_datetime(pd.read_csv(bars_path, usecols=["date"])["date"]).max())
+    return str(last.date())
+
+
+# ---------------------------------------------------------------------------
 # the daily emit
 # ---------------------------------------------------------------------------
 
@@ -198,16 +288,20 @@ def detect_adjustment(recent_adj: pd.DataFrame, recon_close: pd.DataFrame,
 
 
 def emit(fetch_bar_fn, recommend_fn, day: str | None = None,
-         live_dir: str = LIVE_DIR) -> dict:
+         live_dir: str = LIVE_DIR, now_utc: datetime | None = None) -> dict:
     """One live row. fetch_bar_fn() -> (bar_df, recent_adjusted_close) or
     raises; recommend_fn(ohlc_panel) -> the recommendation dict. Any fetch
-    failure produces a GAP row — never a stale row dressed as live."""
+    failure produces a GAP row — never a stale row dressed as live.
+    Every row carries its wall-clock `recorded_utc`. When the caller passes
+    the clock (now_utc), a decision recorded after the next session opened is
+    written as LATE: kept for L1, never credited (DESIGN23, 2026-12-30)."""
     day = day or date.today().isoformat()
+    stamp = _stamp(now_utc or datetime.now(UTC))
     try:
         bar, recent_adj = fetch_bar_fn()
     except Exception as exc:                              # loud GAP, no fallback
         row = {"date": day, "status": "GAP", "reason": f"fetch: {exc}",
-               "code_version": code_version()}
+               "recorded_utc": stamp, "code_version": code_version()}
         append_row(row, live_dir)
         return row
 
@@ -215,7 +309,7 @@ def emit(fetch_bar_fn, recommend_fn, day: str | None = None,
     factors = detect_adjustment(recent_adj, recon["close"])
     if factors:
         append_row({"date": day, "status": "REANCHOR", "factors": factors,
-                    "code_version": code_version()}, live_dir)
+                    "recorded_utc": stamp, "code_version": code_version()}, live_dir)
         recon = reconstruct_panel(live_dir)               # re-read with factors
 
     append_bar(day, bar, live_dir)
@@ -224,22 +318,90 @@ def emit(fetch_bar_fn, recommend_fn, day: str | None = None,
         rec = recommend_fn(recon2)
     except Exception as exc:
         row = {"date": day, "status": "GAP", "reason": f"compute: {exc}",
-               "code_version": code_version()}
+               "recorded_utc": stamp, "code_version": code_version()}
         append_row(row, live_dir)
         return row
 
+    late = now_utc is not None and now_utc >= next_open_utc(day)
     row = {
-        "date": day, "status": "LIVE",
+        "date": day, "status": "LATE" if late else "LIVE",
         "as_of": rec["as_of"], "regime": rec["regime"],
         "forecast_vol_ann": float(rec["forecast_portfolio_vol_ann"]),
         "exposure": float(rec["exposure"]),
         "weights": {k: round(float(v), 10)
                     for k, v in rec["target_weights"].items()},
         "input_digest": _digest(recon2["close"]),
+        "recorded_utc": stamp,
         "code_version": code_version(),
     }
     append_row(row, live_dir)
     return row
+
+
+def emit_sessions(fetch_window_fn, recommend_fn, now_utc: datetime,
+                  live_dir: str = LIVE_DIR, final: bool = False) -> dict:
+    """The daily emit over every completed session the archive lacks
+    (DESIGN23 amendment, 2026-12-30). fetch_window_fn() -> ({day: bar_df},
+    recent_adjusted_close) or raises. The newest completed session gets a
+    decision (LIVE, or LATE if the next session already opened); each older
+    missing one becomes a CATCHUP row in both streams with its bar archived
+    late and no decision. An in-progress bar is never archived. Returns
+    {"rows": [...], "latest": day or None, "loud": bool, "note": str};
+    loud means the Action run must fail so the miss is seen. final marks the
+    night's last try: it is also loud when the previous weekday, unless an
+    NYSE holiday, still has no bar."""
+    res = _emit_sessions(fetch_window_fn, recommend_fn, now_utc, live_dir)
+    if final and res["note"] != "fetch failed":
+        prev = previous_weekday(now_utc.astimezone(NY).date())
+        if prev not in nyse_holidays(prev.year) and last_archived_day(live_dir) < prev.isoformat():
+            res["loud"] = True
+            res["note"] += f"; the night's last try ends with {prev} missing"
+    return res
+
+
+def _emit_sessions(fetch_window_fn, recommend_fn, now_utc: datetime, live_dir: str) -> dict:
+    stamp = _stamp(now_utc)
+    try:
+        bars, recent_adj = fetch_window_fn()
+    except Exception as exc:                              # loud GAP, no fallback
+        row = {"date": now_utc.astimezone(NY).date().isoformat(), "status": "GAP",
+               "reason": f"fetch: {exc}", "recorded_utc": stamp,
+               "code_version": code_version()}
+        append_row(row, live_dir)
+        return {"rows": [row], "latest": None, "loud": True, "note": "fetch failed"}
+    last = last_archived_day(live_dir)
+    pending = sorted(d for d in bars if d > last and not session_complete(d, now_utc))
+    new = sorted(d for d in bars if d > last and session_complete(d, now_utc))
+    if not new:
+        note = (f"only an in-progress bar ({pending[-1]}); nothing archived" if pending
+                else f"no completed session after {last}")
+        return {"rows": [], "latest": None, "loud": bool(pending), "note": note}
+    latest, rows = new[-1], []
+    if len(new) > 1:
+        # corporate-action check against the archive BEFORE the catch-up bars
+        # (which are already on today's basis), anchored at the first new session
+        factors = detect_adjustment(recent_adj, reconstruct_panel(live_dir)["close"])
+        if factors:
+            ev = {"date": new[0], "applies_before": new[0], "status": "REANCHOR",
+                  "factors": factors, "recorded_utc": stamp, "code_version": code_version()}
+            append_row(ev, live_dir)
+            rows.append(ev)
+        for m in new[:-1]:
+            append_bar(m, bars[m], live_dir, recorded=latest)
+            row = {"date": m, "status": "CATCHUP", "recorded_utc": stamp,
+                   "reason": "session not archived on its own night; bar archived "
+                             f"late with the {latest} emit; no decision, holdings carry",
+                   "code_version": code_version()}
+            append_row(row, live_dir)
+            append_row(row, live_dir, SHIPPED)
+            rows.append(row)
+    row = emit(lambda: (bars[latest], recent_adj), recommend_fn, day=latest,
+               live_dir=live_dir, now_utc=now_utc)
+    rows.append(row)
+    loud = len(new) > 1 or row["status"] != "LIVE"
+    note = f"{latest}: {row['status']}" + (f"; {len(new) - 1} session(s) caught up late"
+                                          if len(new) > 1 else "")
+    return {"rows": rows, "latest": latest, "loud": loud, "note": note}
 
 
 # ---------------------------------------------------------------------------
@@ -322,8 +484,9 @@ def l3_bands(ledger: list[dict], floor: float = 0.0, cap: float = 1.0) -> dict:
     bad = [r["date"] for r in rows
            if not (floor - 1e-9 <= r["exposure"] <= cap + 1e-9)]
     gaps = [r["date"] for r in ledger if r.get("status") == "GAP"]
+    missed = [r["date"] for r in ledger if r.get("status") in ("GAP", "CATCHUP", "LATE")]
     return {"n": len(rows), "band_violations": bad, "n_gaps": len(gaps),
-            "verdict": "BREACH" if bad else "OK"}
+            "n_missed": len(missed), "verdict": "BREACH" if bad else "OK"}
 
 
 # ---------------------------------------------------------------------------
@@ -356,7 +519,9 @@ def forward_returns(ledger: list[dict], close: pd.DataFrame, costs,
     for r in live:
         w = pd.Series(r["weights"], dtype=float).reindex(close.columns).fillna(0.0)
         targets[pd.Timestamp(r["date"])] = w * float(r.get("exposure", 1.0))
-    rets = close.pct_change()
+    # a missing price carries its move into the next available close; pandas 3
+    # does not forward-fill in pct_change, so fillna(0) alone lost two days
+    rets = close.ffill().pct_change()
     dvol = rets.rolling(60).std()
     t0 = min(targets)
     dates = close.index[close.index >= t0]
@@ -445,18 +610,21 @@ def shipped_decision(ohlc: dict, cfg) -> dict:
             "financing_daily": max(e - 1.0, 0.0) * cfg.financing_rate_ann / 252.0}
 
 
-def emit_shipped(day: str, cfg, live_dir: str = LIVE_DIR) -> dict:
+def emit_shipped(day: str, cfg, live_dir: str = LIVE_DIR, status: str = "LIVE",
+                 now_utc: datetime | None = None) -> dict:
     """Record the shipped book's decision on the panel as it stands after
-    today's bar (call after emit()). A failure writes a GAP row."""
+    today's bar (call after emit()). A failure writes a GAP row. status
+    mirrors the main row: LATE decisions are kept but never scored."""
+    stamp = _stamp(now_utc or datetime.now(UTC))
     try:
         recon = reconstruct_panel(live_dir)
         dec = shipped_decision(recon, cfg)
     except Exception as exc:
         row = {"date": day, "status": "GAP", "reason": f"compute: {exc}",
-               "code_version": code_version()}
+               "recorded_utc": stamp, "code_version": code_version()}
         append_row(row, live_dir, SHIPPED)
         return row
-    row = {"date": day, "status": "LIVE", **dec,
+    row = {"date": day, "status": status, **dec, "recorded_utc": stamp,
            "input_digest": _digest(recon["close"]), "code_version": code_version()}
     append_row(row, live_dir, SHIPPED)
     return row
@@ -480,8 +648,12 @@ def shipped_l1(row: dict, cfg, live_dir: str = LIVE_DIR, tol: float = 1e-12) -> 
 def shipped_returns(rows: list[dict], close: pd.DataFrame) -> pd.Series:
     """Net return of each recorded decision over the next trading day:
     exposure x equity holdings + sleeve x pair legs - cost - financing.
-    Days after a GAP row are missing, never filled."""
-    rets = close.pct_change()
+    Through sessions whose row is CATCHUP or LATE the decision's holdings
+    carry, drifting with prices, at no new trading cost but with financing
+    still charged (DESIGN23, 2026-12-30). Days after a GAP row are missing,
+    never filled. A missing price carries its move into the next close."""
+    rets = close.ffill().pct_change()
+    status = {r.get("date"): r.get("status") for r in rows}
     out = {}
     for r in rows:
         if r.get("status") != "LIVE":
@@ -495,4 +667,18 @@ def shipped_returns(rows: list[dict], close: pd.DataFrame) -> pd.Series:
         pl = sum(w * float(rr.get(k, 0.0)) for k, w in r["pair_legs"].items())
         out[d] = (r["exposure"] * eq + r["pairs_gross"] * pl
                   - r["next_cost"] - r["financing_daily"])
+        pos = pd.Series(dtype=float)                      # signed NAV fractions held
+        for k, w in r["equity_weights"].items():
+            pos[k] = pos.get(k, 0.0) + r["exposure"] * w
+        for k, w in r["pair_legs"].items():
+            pos[k] = pos.get(k, 0.0) + r["pairs_gross"] * w
+        prev = d
+        for nxt in later[1:]:
+            if status.get(str(prev.date())) not in ("CATCHUP", "LATE"):
+                break
+            g_prev = float((pos * rets.loc[prev].reindex(pos.index).fillna(0.0)).sum())
+            pos = pos * (1.0 + rets.loc[prev].reindex(pos.index).fillna(0.0)) / (1.0 + g_prev)
+            g = float((pos * rets.loc[nxt].reindex(pos.index).fillna(0.0)).sum())
+            out[nxt] = g - r["financing_daily"]
+            prev = nxt
     return pd.Series(out, name="shipped").sort_index()

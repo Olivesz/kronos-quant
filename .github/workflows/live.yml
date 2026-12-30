@@ -3,6 +3,8 @@ name: live-ledger
 on:
   schedule:
     - cron: "30 22 * * 1-5"   # weekdays 22:30 UTC, after the US close
+    - cron: "30 1 * * 2-6"    # second try the same night (a late Yahoo bar)
+    - cron: "0 5 * * 2-6"     # last try, before the 09:30 New York open even when started hours late
   workflow_dispatch:
 
 permissions:
@@ -31,13 +33,18 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Emit today's ledger row (strict fetch; failures write GAP rows)
+      - name: Sync to the latest ledger (an earlier try may have pushed rows)
+        run: git pull --ff-only origin main
+
+      - name: Emit every completed session the archive lacks (strict fetch; misses fail the run)
         id: emit
         continue-on-error: true
-        run: python run_live.py --emit
+        run: python run_live.py --emit ${{ github.event.schedule == '0 5 * * 2-6' && '--final' || '' }}
 
-      - name: Congruence check (report-only; breaches surface in the log)
-        run: python run_live.py --check || true
+      - name: Congruence check (L1 reproduction, L2/L3 bands)
+        id: check
+        continue-on-error: true
+        run: python run_live.py --check
 
       - name: Rebuild realized forward P&L (display only)
         id: perf
@@ -53,13 +60,20 @@ jobs:
             echo "nothing to commit"
           else
             git commit -m "live: ledger row $(date -u +%F) [skip ci]"
+            git pull --rebase origin main
             git push
           fi
 
       - name: Surface emit status (GAP days stay visible as failed runs)
         if: steps.emit.outcome == 'failure'
         run: |
-          echo "emit wrote a GAP row (committed above) — marking run red for visibility"
+          echo "emit wrote a GAP, CATCHUP or LATE row, or found only an in-progress bar (committed above) — marking run red for visibility"
+          exit 1
+
+      - name: Surface congruence failure (an L1 mismatch or L2/L3 breach)
+        if: steps.check.outcome == 'failure'
+        run: |
+          echo "the congruence check failed (see its step log) — marking run red"
           exit 1
 
       - name: Surface performance rebuild failure

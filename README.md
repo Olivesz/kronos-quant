@@ -171,9 +171,10 @@ system's target weights before each session in an append-only ledger
 ([`live/ledger.jsonl`](live/ledger.jsonl), every row reproducible from the
 committed bars) and rebuilds its realized returns
 ([`live/performance.json`](live/performance.json)). As of 2026-10-12, 35
-trading days: KRONOS-TRADE −2.38%, SPY +0.70%, equal-weight −2.25%; max
-drawdown −4.98%, −2.47%, −4.77%. At this sample size a 35-day return has a
-standard error of about ±2.75% for KRONOS-TRADE, and its −3.08% gap to SPY has
+trading days: KRONOS-TRADE −2.36%, SPY +0.70%, equal-weight −2.18%; max
+drawdown −4.95%, −2.47%, −4.69% (restated 2026-12-30: a missing price had been
+scored as a 0% return). At this sample size a 35-day return has a
+standard error of about ±2.75% for KRONOS-TRADE, and its −3.07% gap to SPY has
 one of about ±3.11%: the gap is about one standard error, so the forward record
 can neither confirm nor refute the backtest yet. The pre-registered horizon for
 any verdict is three years ([DESIGN23](docs/design/DESIGN23.md)). This record

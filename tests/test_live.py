@@ -15,6 +15,24 @@
 (f) BACKFILL: a hole in the archived bars is repaired as a logged event; the
     repaired panel equals the truth, an earlier row still reproduces exactly
     from the input it recorded, and a new row reproduces on the repaired panel.
+DESIGN23 amendment (2026-12-30), on a New York clock:
+(g) two skipped sessions become CATCHUP rows in both streams, their bars
+    archived late with `recorded` = the next decision; the earlier row and the
+    new row both reproduce exactly; the run is loud; every row is timestamped.
+(h) a run during market hours archives nothing and is loud.
+(i) a decision recorded after the next session opened is LATE, and scoring
+    ignores it (identical returns with and without it).
+(j) a repeated run finds nothing new and is quiet.
+(k) a missing price carries its move into the next close (SPY cum exact).
+(l) a split seen during a catch-up re-anchors history once: caught-up bars,
+    already on the new basis, are not scaled again; L1 stays exact.
+(m) holdings carry in both streams: SPY 100 -> 105 over six sessions with two
+    sessions missed (CATCHUP) or one decision LATE scores exactly +5% in the
+    shipped stream and identically in the main stream; financing is charged
+    on carried days; a GAP still ends the shipped carry.
+(n) the NYSE holiday rules reproduce the exchange's published 2026 and 2027
+    closures; the night's last try is loud when the previous weekday has no
+    bar, and quiet when that weekday was a holiday.
 Fully synthetic, tmpdir-isolated, no network.
 """
 import os
@@ -215,5 +233,163 @@ print(f"X35a: L2 @90d — size {size:.2f} (must be <= 0.10), "
       f"power vs 1.5x defect {power:.2f} (must be >= 0.60; registered 0.68)")
 assert size <= 0.10, "L2 over-rejects on matched worlds"
 assert power >= 0.60, "L2 lacks the pre-registered power at 90d"
+
+# --- (g)-(l): DESIGN23 amendment 2026-12-30 ----------------------------------
+from datetime import datetime  # noqa: E402
+from datetime import time as dtime  # noqa: E402
+
+from config import CFG  # noqa: E402
+from kronos.live import NY, SHIPPED, emit_sessions, forward_returns, next_open_utc  # noqa: E402
+
+W = toy_panel(T=270, seed=1)                     # this block's own world
+GEN = {f: v.iloc[:260] for f, v in W.items()}
+
+
+def day_of(i):
+    return str(W["close"].index[i].date())
+
+
+def at(i, hh, mm=0):
+    """New York wall clock on session i's date."""
+    return datetime.combine(W["close"].index[i].date(), dtime(hh, mm), NY)
+
+
+def window(lo, hi, panel=None):
+    src = panel or W
+    return lambda: ({day_of(i): bar_from(src, i) for i in range(lo, hi + 1)},
+                    src["close"].iloc[hi - 6:hi + 1])
+
+
+d3 = make_live_dir(GEN)
+r1 = emit_sessions(window(254, 260), toy_recommend, at(260, 17), live_dir=d3)
+assert [x["status"] for x in r1["rows"]] == ["LIVE"] and not r1["loud"], r1
+r2 = emit_sessions(window(257, 263), toy_recommend, at(263, 17), live_dir=d3)
+assert [(x["date"], x["status"]) for x in r2["rows"]] == [
+    (day_of(261), "CATCHUP"), (day_of(262), "CATCHUP"), (day_of(263), "LIVE")], r2
+assert r2["loud"], "a caught-up session must fail the run"
+led3, ship3 = read_ledger(d3), read_ledger(d3, SHIPPED)
+assert [x["date"] for x in ship3 if x["status"] == "CATCHUP"] == [day_of(261), day_of(262)]
+assert all("weights" not in x for x in led3 if x["status"] == "CATCHUP"), "CATCHUP made a decision"
+rec3 = pd.read_csv(os.path.join(d3, "bars.csv")).groupby("date")["recorded"].first()
+assert rec3[day_of(261)] == rec3[day_of(262)] == day_of(263) and rec3[day_of(260)] == day_of(260)
+live3 = [x for x in led3 if x["status"] == "LIVE"]
+for x in live3:
+    assert l1_reproduce(x, toy_recommend, live_dir=d3)["ok"], f"L1 broke for {x['date']}"
+pc3 = reconstruct_panel(d3)["close"]
+assert np.allclose(pc3.loc[W["close"].index[260:264]], W["close"].iloc[260:264])
+assert all("recorded_utc" in x for x in led3 + ship3), "a new row lacks recorded_utc"
+print("X35g: two skipped sessions -> CATCHUP rows in both streams, bars archived late "
+      "(recorded = next decision); earlier and new rows reproduce exactly; run loud")
+
+n_rows, n_bars = len(read_ledger(d3)), len(pd.read_csv(os.path.join(d3, "bars.csv")))
+r3 = emit_sessions(window(258, 264), toy_recommend, at(264, 12), live_dir=d3)
+assert r3["rows"] == [] and r3["loud"] and "in-progress" in r3["note"], r3
+assert len(read_ledger(d3)) == n_rows and len(pd.read_csv(os.path.join(d3, "bars.csv"))) == n_bars
+print("X35h: a run at noon archives nothing (no intraday bar saved as a close) and is loud")
+
+late_at = next_open_utc(day_of(264)) + pd.Timedelta(minutes=30)
+r4 = emit_sessions(window(258, 264), toy_recommend, late_at, live_dir=d3)
+assert [x["status"] for x in r4["rows"]] == ["LATE"] and r4["loud"], r4
+assert l1_reproduce(r4["rows"][0], toy_recommend, live_dir=d3)["ok"], "LATE row must still reproduce"
+close3, led3 = reconstruct_panel(d3)["close"], read_ledger(d3)
+fr_all = forward_returns(led3, close3, CFG, market="AA")
+fr_wo = forward_returns([x for x in led3 if x["status"] != "LATE"], close3, CFG, market="AA")
+assert fr_all.equals(fr_wo), "a LATE decision changed the scored returns"
+print("X35i: a decision recorded after the next open is LATE; L1 exact; scoring ignores it")
+
+r5 = emit_sessions(window(258, 264), toy_recommend, late_at, live_dir=d3)
+assert r5["rows"] == [] and not r5["loud"], r5
+print("X35j: a repeated run finds nothing new and is quiet")
+
+idx_k = pd.bdate_range("2026-01-05", periods=6)
+cl_k = pd.DataFrame({"SPY": [100.0, 101.0, np.nan, 103.0, 104.0, 105.0],
+                     "AA": [50.0, 50.5, 51.0, 51.5, 52.0, 52.5]}, index=idx_k)
+fr_k = forward_returns([{"date": str(idx_k[0].date()), "status": "LIVE",
+                         "weights": {"SPY": 1.0}, "exposure": 1.0}], cl_k, CFG)
+assert abs((1 + fr_k["spy"]).prod() - 1.05) < 1e-12, "a missing price lost its move"
+print(f"X35k: SPY with a one-day hole compounds to {(1 + fr_k['spy']).prod() - 1:.4%} (truth 5.0000%)")
+
+split = {f: v.copy() for f, v in W.items()}
+for f in split:
+    split[f]["AA"] *= 0.5                          # the vendor's new adjusted basis
+d4 = make_live_dir(GEN)
+emit_sessions(window(254, 260), toy_recommend, at(260, 17), live_dir=d4)
+r6 = emit_sessions(window(257, 263, split), toy_recommend, at(263, 17), live_dir=d4)
+assert [x["status"] for x in r6["rows"]] == ["REANCHOR", "CATCHUP", "CATCHUP", "LIVE"], r6
+assert r6["rows"][0]["date"] == day_of(261) and abs(r6["rows"][0]["factors"]["AA"] - 0.5) < 1e-9
+pc4 = reconstruct_panel(d4)["close"]["AA"]
+assert np.allclose(pc4.iloc[255:264].to_numpy(), 0.5 * W["close"]["AA"].iloc[255:264].to_numpy()), \
+    "the archive and the caught-up bars are not on one basis"
+assert l1_reproduce(r6["rows"][-1], toy_recommend, live_dir=d4)["ok"]
+print("X35l: a split during a catch-up re-anchors history once at the first new session; "
+      "caught-up bars not rescaled; L1 exact")
+shutil.rmtree(d3)
+shutil.rmtree(d4)
+
+from kronos.live import shipped_returns  # noqa: E402
+
+idx_m = pd.bdate_range("2026-02-02", periods=6)
+cl_m = pd.DataFrame({"SPY": [100.0, 101.0, 102.0, 103.0, 104.0, 105.0]}, index=idx_m)
+
+
+def ship_row(i, status="LIVE", fin=0.0):
+    d = str(idx_m[i].date())
+    return {"date": d, "as_of": d, "status": status, "exposure": 1.0,
+            "equity_weights": {"SPY": 1.0}, "pair_legs": {}, "pairs_gross": 0.0,
+            "next_cost": 0.0, "financing_daily": fin}
+
+
+def miss(i):
+    return {"date": str(idx_m[i].date()), "status": "CATCHUP"}
+
+
+cases = {"every night": [ship_row(i) for i in range(5)],
+         "two missed": [ship_row(0), ship_row(1), miss(2), miss(3), ship_row(4)],
+         "one late": [ship_row(0), ship_row(1), ship_row(2, "LATE"), ship_row(3), ship_row(4)]}
+for name, rows in cases.items():
+    sr = shipped_returns(rows, cl_m)
+    tot = float((1 + sr).prod() - 1)
+    assert len(sr) == 5 and abs(tot - 0.05) < 1e-12, f"shipped, {name}: {tot:.6%} over {len(sr)} days"
+fin = 1e-4
+sr_f = shipped_returns([ship_row(0, fin=fin), ship_row(1, fin=fin), miss(2), miss(3),
+                        ship_row(4, fin=fin)], cl_m)
+want = float(np.prod([1 + r - fin for r in cl_m["SPY"].pct_change().iloc[1:]]) - 1)
+assert abs(float((1 + sr_f).prod() - 1) - want) < 1e-12, "financing not charged on carried days"
+sr_g = shipped_returns([ship_row(0), ship_row(1), {"date": str(idx_m[2].date()), "status": "GAP"},
+                        ship_row(4)], cl_m)
+assert list(sr_g.index) == [idx_m[1], idx_m[2], idx_m[5]], "a GAP must still end the shipped carry"
+main = {k: [dict(r, weights=r["equity_weights"]) if r["status"] in ("LIVE", "LATE") else r
+            for r in rows] for k, rows in cases.items()}
+fr_m = {k: forward_returns(rows, cl_m, CFG)["kronos"] for k, rows in main.items()}
+assert fr_m["two missed"].equals(fr_m["every night"]) and fr_m["one late"].equals(fr_m["every night"])
+print("X35m: holdings carry through CATCHUP and LATE in both streams (shipped +5.0000% in all three "
+      "cases; financing charged on carried days); a GAP still ends the shipped carry")
+
+from datetime import date as ddate  # noqa: E402
+
+from kronos.live import nyse_holidays  # noqa: E402
+
+pub = {2026: ["01-01", "01-19", "02-16", "04-03", "05-25", "06-19", "07-03", "09-07", "11-26", "12-25"],
+       2027: ["01-01", "01-18", "02-15", "03-26", "05-31", "06-18", "07-05", "09-06", "11-25", "12-24"]}
+for y, md in pub.items():
+    got = sorted(d.isoformat() for d in nyse_holidays(y))
+    assert got == [f"{y}-{x}" for x in md], f"{y}: {got}"
+assert ddate(2027, 12, 31) not in nyse_holidays(2027), "a Saturday New Year's is not observed"
+d5 = make_live_dir(GEN)
+emit_sessions(window(254, 260), toy_recommend, at(260, 17), live_dir=d5)
+nxt_day = W["close"].index[262].date()                 # two weekdays later; 261 never archived
+night_end = datetime.combine(nxt_day, dtime(1, 0), NY)
+r7 = emit_sessions(window(254, 260), toy_recommend, night_end, live_dir=d5, final=True)
+assert r7["loud"] and "missing" in r7["note"], r7
+r8 = emit_sessions(window(254, 260), toy_recommend, night_end, live_dir=d5, final=False)
+assert not r8["loud"], "only the last try judges a missing weekday"
+hol = datetime.combine(ddate(2026, 11, 27), dtime(1, 0), NY)   # day after Thanksgiving
+d6 = make_live_dir({f: v.loc[:"2026-11-25"] for f, v in toy_panel(T=500, seed=2).items()})
+r9 = emit_sessions(lambda: ({}, W["close"].iloc[:5]), toy_recommend, hol, live_dir=d6, final=True)
+assert not r9["loud"], f"a holiday counted as a miss: {r9}"
+shutil.rmtree(d5)
+shutil.rmtree(d6)
+print("X35n: NYSE holiday rules match the published 2026/2027 closures; the last try is loud "
+      "on a missing weekday and quiet after a holiday")
 
 print("\nGATE X35 PASSED")

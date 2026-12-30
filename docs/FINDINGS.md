@@ -1353,6 +1353,49 @@ and requires them to reproduce the backtest's net returns to 1e-12 (achieved:
 stream measures the headlined system and nothing else. Its first decision is
 the close of 2026-10-13; no decision is back-dated.
 
+**Scheduler misses, late decisions and a scoring fix (DESIGN23 amendment,
+2026-12-30).**
+
+*What the audit of 2026-08-17 .. 2026-12-29 found.*
+- **10 of 94 sessions missed (10.6%).** That is above the 10% line of the
+  registered scheduler kill criterion. The criterion is judged on the first
+  month, where 0 of 22 sessions were missed, so it did not fire.
+- **Every miss reported success.** The emit kept only Yahoo's newest bar, so
+  a session it skipped was never fetched again.
+- **23 of 84 decisions were recorded after their credited session had
+  closed.** 22 used no later data.
+- **Two bars were archived mid-session** (2026-12-02 and 2026-12-15).
+- **A missing price counted as a 0% return.** Under pandas 3 that also zeroed
+  the following day; SPY lost 2026-11-10 and 2026-11-11.
+
+*What changes from the next emit.*
+- Every completed session is archived.
+- A skipped session is filled in later as a `CATCHUP` row, with no decision
+  and holdings carried.
+- A decision recorded after the next open is `LATE` and earns nothing.
+- Each row carries a timestamp.
+- The emit runs three times a night.
+- Any miss turns the run red.
+- No existing ledger row changes.
+
+*Restated.* Scoring now carries a missing price into the next close. The
+realized figures move as follows:
+
+| | Before | After |
+|---|---|---|
+| KRONOS-TRADE | −2.23% | −2.29% |
+| SPY | −5.12% | −4.22% |
+| Equal-weight | −4.34% | −4.29% |
+| Shipped stream | −2.72% | −2.73% |
+
+All four are through 2026-12-29. KRONOS-TRADE's lead over SPY shrinks from
++2.89 to +1.93 points.
+
+*Not yet corrected* (each is a separate registered item):
+- Dividends below the 0.5% re-anchor threshold are not booked. This
+  understates KRONOS-TRADE, whose bond ETFs pay monthly, by about 0.8 points.
+- Two re-anchor factors were distorted by the mid-session bars.
+
 ## KRONOS-VOLALPHA — the shipped overlay on a century of survivorship-free factors
 
 *Registered as [DESIGN29](design/DESIGN29.md) before any file was fetched. The

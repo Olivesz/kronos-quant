@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from datetime import UTC, datetime
 
 import pandas as pd
 
@@ -21,7 +22,7 @@ from kronos.live import (
     LIVE_DIR,
     SHIPPED,
     append_row,
-    emit,
+    emit_sessions,
     emit_shipped,
     l1_reproduce,
     l2_vol_tracking,
@@ -35,9 +36,12 @@ from kronos.trade import TradeConfig, TradingSystem
 FIELDS = ("open", "high", "low", "close")
 
 
-def fetch_recent_bar():
-    """Strict fetch of the latest daily bar for the universe (no fallback).
-    Returns (bar_df indexed by ticker, recent adjusted-close window)."""
+def fetch_recent_window():
+    """Strict fetch of the recent daily bars for the universe (no fallback).
+    Returns ({day: bar_df indexed by ticker}, recent adjusted-close window).
+    Every date in Yahoo's 10-day window with a close for >=80% of the
+    universe is returned; the emit decides which sessions are complete and
+    new, so a session skipped on its own night is archived on the next."""
     import yfinance as yf
     raw = yf.download(CFG.universe, period="10d", auto_adjust=True,
                       progress=False, threads=True)
@@ -51,12 +55,18 @@ def fetch_recent_bar():
         df.index = pd.to_datetime(df.index).tz_localize(None)
         fields[f] = df
     close = fields["close"].dropna(how="all")
-    if close.shape[0] == 0 or close.iloc[-1].notna().mean() < 0.8:
-        raise RuntimeError("last bar missing for >20% of universe")
-    last = close.index[-1]
-    bar = pd.DataFrame({f: fields[f].loc[last] for f in FIELDS})
-    bar.index.name = "ticker"
-    return bar.dropna(), close, str(last.date())
+    if close.shape[0] == 0:
+        raise RuntimeError("yahoo returned no closes in the recent window")
+    bars = {}
+    for d in close.index:
+        if close.loc[d].notna().mean() < 0.8:
+            continue                       # thin date: left for a later run
+        bar = pd.DataFrame({f: fields[f].loc[d] for f in FIELDS})
+        bar.index.name = "ticker"
+        bars[str(d.date())] = bar.dropna()
+    if not bars:
+        raise RuntimeError("every bar in the window misses >20% of the universe")
+    return bars, close
 
 
 def recommend_from_panel(ohlc: dict) -> dict:
@@ -71,38 +81,33 @@ def recommend_from_panel(ohlc: dict) -> dict:
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else "--check"
     if mode == "--emit":
-        bar, recent_adj, bar_date = None, None, None
-        try:
-            bar, recent_adj, bar_date = fetch_recent_bar()
-        except Exception:
-            pass  # emit() will re-raise through its own fetch call below
-        ledger = read_ledger()
-        if bar_date and any(r.get("date") == bar_date and r.get("status") == "LIVE"
-                            for r in ledger):
-            print(f"[live] {bar_date} already recorded — nothing to do")
-            return 0
-
-        def fetch():
-            if bar is None:
-                b, a, _ = fetch_recent_bar()   # surface the original error
-                return b, a
-            return bar, recent_adj
-
-        row = emit(fetch, recommend_from_panel, day=bar_date)
-        if row["status"] == "LIVE":                    # today's bar is archived
-            srow = emit_shipped(row["date"], CFG)
+        now = datetime.now(UTC)
+        res = emit_sessions(fetch_recent_window, recommend_from_panel, now,
+                            final="--final" in sys.argv)
+        for r in res["rows"]:
+            if r["status"] == "CATCHUP":
+                print(f"[live] {r['date']}: CATCHUP — {r['reason']}")
+        if res["latest"] is None:
+            print(f"[live] {res['note']}")
+            return 1 if res["loud"] else 0
+        row = res["rows"][-1]
+        if row["status"] in ("LIVE", "LATE"):          # the session's bar is archived
+            srow = emit_shipped(row["date"], CFG, status=row["status"], now_utc=now)
             print(f"[live] shipped stream {srow['date']}: {srow['status']}"
                   + (f" — {srow.get('reason', '')}" if srow["status"] == "GAP" else
                      f" | exposure {srow['exposure']:.2f}"))
         else:
             append_row({"date": row["date"], "status": "GAP",
-                        "reason": f"main stream {row['status']}"}, name=SHIPPED)
+                        "reason": f"main stream {row['status']}",
+                        "recorded_utc": row.get("recorded_utc")}, name=SHIPPED)
         print(f"[live] {row['date']}: {row['status']}"
               + (f" — {row.get('reason', '')}" if row["status"] == "GAP" else
                  f" | regime {row.get('regime')} | fc vol "
                  f"{row.get('forecast_vol_ann', 0):.1%} | exposure "
                  f"{row.get('exposure', 0):.0%}"))
-        return 0 if row["status"] in ("LIVE", "REANCHOR") else 1
+        if res["loud"]:
+            print(f"[live] FAILING THE RUN ON PURPOSE: {res['note']}")
+        return 1 if res["loud"] else 0
 
     if mode == "--performance":
         from kronos.live import shipped_returns, write_performance
@@ -150,11 +155,11 @@ def main():
     print(f"[live] L2 vol tracking        : {l2['verdict']} "
           f"(n={l2['n']}" + (f", stat {l2['stat']} vs crit {l2['crit95']})"
                             if "stat" in l2 else ")"))
-    print(f"[live] L3 exposure/gaps       : {l3['verdict']} "
-          f"({l3['n']} rows, {l3['n_gaps']} gaps)")
+    print(f"[live] L3 exposure/misses     : {l3['verdict']} "
+          f"({l3['n']} rows, {l3['n_gaps']} GAP, {l3['n_missed']} missed incl. CATCHUP/LATE)")
     print(json.dumps({"l1": l1, "l2": l2, "l3": l3}, default=float))
     breach = (not l1["ok"]) or l2.get("verdict") == "BREACH" \
-        or l3.get("verdict") == "BREACH"
+        or l3.get("verdict") == "BREACH" or (bool(srows) and not sl1["ok"])
     return 2 if breach else 0
 
 
